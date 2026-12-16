@@ -11,9 +11,9 @@
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
       <!-- Zona de carga -->
-      <div class="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4">
+      <div class="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs space-y-4 flex flex-col">
         <div
-          class="border-2 border-dashed rounded-2xl p-8 sm:p-10 text-center transition-colors cursor-pointer select-none"
+          class="border-2 border-dashed rounded-2xl p-8 sm:p-10 text-center transition-colors cursor-pointer select-none flex-1 flex flex-col items-center justify-center"
           :class="[
             arrastrando ? 'border-blue-500 bg-blue-50/70' : 'border-slate-300 bg-slate-50/60 hover:border-blue-400 hover:bg-blue-50/30',
             importando ? 'cursor-wait opacity-90' : '',
@@ -201,22 +201,22 @@
       </div>
 
       <!-- Trabajadores y errores -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <div class="rounded-xl border border-slate-200/80 p-3.5 flex items-center justify-between">
-          <span class="text-slate-500">Trabajadores creados</span>
-          <span class="font-mono font-bold text-slate-900">{{ formatNumber(resultado.trabajadores_creados) }}</span>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="rounded-xl border border-slate-200/80 p-3.5 bg-slate-50/40">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-tight">Trabajadores creados</p>
+          <p class="text-lg font-bold font-mono text-slate-900 mt-1">{{ formatNumber(resultado.trabajadores_creados) }}</p>
         </div>
-        <div class="rounded-xl border border-slate-200/80 p-3.5 flex items-center justify-between">
-          <span class="text-slate-500">Trabajadores actualizados</span>
-          <span class="font-mono font-bold text-slate-900">{{ formatNumber(resultado.trabajadores_actualizados) }}</span>
+        <div class="rounded-xl border border-slate-200/80 p-3.5 bg-slate-50/40">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-tight">Trabajadores actualizados</p>
+          <p class="text-lg font-bold font-mono text-slate-900 mt-1">{{ formatNumber(resultado.trabajadores_actualizados) }}</p>
         </div>
-        <div class="rounded-xl border border-slate-200/80 p-3.5 flex items-center justify-between">
-          <span class="text-slate-500">Filas con error</span>
-          <span class="font-mono font-bold" :class="resultado.errores > 0 ? 'text-amber-700' : 'text-slate-900'">{{ formatNumber(resultado.errores) }}</span>
+        <div class="rounded-xl border border-slate-200/80 p-3.5 bg-slate-50/40">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-tight">Filas con error</p>
+          <p class="text-lg font-bold font-mono mt-1" :class="resultado.errores > 0 ? 'text-amber-700' : 'text-slate-900'">{{ formatNumber(resultado.errores) }}</p>
         </div>
-        <div class="rounded-xl border border-slate-200/80 p-3.5 flex items-center justify-between">
-          <span class="text-slate-500">Trabajadores sin cambios</span>
-          <span class="font-mono font-bold text-slate-900">{{ formatNumber(resultado.trabajadores_omitidos) }}</span>
+        <div class="rounded-xl border border-slate-200/80 p-3.5 bg-slate-50/40">
+          <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 leading-tight">Trabajadores sin cambios</p>
+          <p class="text-lg font-bold font-mono text-slate-900 mt-1">{{ formatNumber(resultado.trabajadores_omitidos) }}</p>
         </div>
       </div>
 
