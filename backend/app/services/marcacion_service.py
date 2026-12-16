@@ -3,6 +3,11 @@ from typing import Dict, Any, Optional, List, Tuple
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import desc, asc, or_, case, cast, Integer
 
+# En las importaciones de app/services/marcacion_service.py:
+from fastapi import HTTPException, status
+from sqlalchemy import desc, asc, or_, case, cast, Integer, func
+from app.core.timezone import normalizar_local, es_fecha_futura, motivo_fecha_futura
+from app.schemas.marcacion import MarcacionFilterParams, MarcacionUpdate
 from app.core.timezone import normalizar_local
 from app.models.marcacion import Marcacion
 from app.models.trabajador import Trabajador
@@ -56,6 +61,47 @@ class MarcacionService:
             query = query.filter(Marcacion.fecha_sospechosa == filters.fecha_sospechosa)
 
         return query
+
+    @staticmethod
+    def update_marcacion(db: Session, marcacion_id: int, payload: MarcacionUpdate) -> Marcacion:
+        marcacion = db.query(Marcacion).filter(Marcacion.id == marcacion_id).first()
+        if not marcacion:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Marcación con ID {marcacion_id} no encontrada.",
+            )
+
+        nuevo_ts = normalizar_local(payload.timestamp)
+        marcacion.timestamp = nuevo_ts
+
+        if payload.limpiar_sospecha:
+            if es_fecha_futura(nuevo_ts):
+                marcacion.fecha_sospechosa = True
+                marcacion.motivo_sospecha = motivo_fecha_futura(nuevo_ts)
+            else:
+                marcacion.fecha_sospechosa = False
+                marcacion.motivo_sospecha = None
+
+        db.flush()
+
+        # Recalcular primer y último registro válido del trabajador
+        trabajador = db.query(Trabajador).filter(Trabajador.user_id == marcacion.user_id).first()
+        if trabajador:
+            stats = (
+                db.query(
+                    func.min(case((Marcacion.fecha_sospechosa.is_(False), Marcacion.timestamp), else_=None)),
+                    func.max(case((Marcacion.fecha_sospechosa.is_(False), Marcacion.timestamp), else_=None)),
+                )
+                .filter(Marcacion.user_id == marcacion.user_id)
+                .first()
+            )
+            if stats:
+                trabajador.primer_registro = stats[0]
+                trabajador.ultimo_registro = stats[1]
+
+        db.commit()
+        db.refresh(marcacion)
+        return marcacion
 
     @staticmethod
     def aplicar_orden(query, filters: MarcacionFilterParams):

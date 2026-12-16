@@ -201,6 +201,8 @@
               <th class="py-3.5 px-4 cursor-pointer hover:bg-slate-100 transition-colors" @click="toggleSort('punch')" title="Ordenar por punch original">
                 <div class="flex items-center space-x-1"><span>Punch Original</span><span>{{ sortIndicator('punch') }}</span></div>
               </th>
+              <!-- NUEVA COLUMNA -->
+              <th class="py-3.5 px-4 text-center">Acciones</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -255,6 +257,17 @@
                 <span :class="['inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium font-mono', getPunchBadgeClass(row.punch)]">
                   Punch {{ row.punch }}
                 </span>
+              </td>
+
+              <!-- BOTÓN EDITAR HORA -->
+              <td class="py-3 px-4 text-center">
+                <button
+                  @click="abrirEditarHora(row)"
+                  class="inline-flex items-center px-2.5 py-1 rounded-md text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200/60 transition-colors cursor-pointer"
+                  title="Modificar fecha y hora"
+                >
+                  Editar hora
+                </button>
               </td>
             </tr>
           </tbody>
@@ -315,6 +328,74 @@
         </div>
       </div>
     </div>
+
+    <!-- MODAL PARA EDITAR FECHA Y HORA -->
+    <div
+      v-if="editModal.open"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-2xs p-4"
+      @click.self="editModal.open = false"
+    >
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-5 space-y-4">
+        <div class="flex items-start justify-between">
+          <div>
+            <h3 class="text-base font-bold text-slate-900">Modificar Fecha y Hora</h3>
+            <p class="text-xs text-slate-500 mt-0.5">
+              Registro <span class="font-mono font-semibold text-slate-700">#{{ editModal.row?.id }}</span> —
+              {{ editModal.row?.nombre_trabajador }} ({{ editModal.row?.user_id }})
+            </p>
+          </div>
+          <button
+            @click="editModal.open = false"
+            class="text-slate-400 hover:text-slate-600 text-sm cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="bg-slate-50 p-3 rounded-lg border border-slate-200/70 text-xs space-y-1">
+          <div class="text-slate-500">Valor actual en base de datos:</div>
+          <div class="font-mono font-semibold text-slate-800">
+            {{ formatDateTime(editModal.row?.timestamp) }}
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-medium text-slate-700 mb-1.5">
+            Nueva Fecha y Hora (Hora Perú):
+          </label>
+          <input
+            v-model="editModal.datetimeLocal"
+            type="datetime-local"
+            step="1"
+            class="w-full text-xs font-mono px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+          />
+          <p class="text-[11px] text-slate-400 mt-1">
+            Incluye segundos (HH:MM:SS). Se guardará en zona America/Lima.
+          </p>
+        </div>
+
+        <div v-if="editModal.error" class="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+          {{ editModal.error }}
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          <button
+            @click="editModal.open = false"
+            :disabled="editModal.saving"
+            class="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            @click="guardarHora"
+            :disabled="editModal.saving || !editModal.datetimeLocal"
+            class="px-4 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+          >
+            {{ editModal.saving ? 'Guardando...' : 'Guardar Cambios' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -323,7 +404,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LoadingSpinner from '../components/common/LoadingSpinner.vue'
 import { api } from '../services/api'
-import { formatDateTime, fechaLimaISO, primerDiaMesLima } from '../utils/datetime'
+import { formatDateTime, fechaLimaISO, primerDiaMesLima, parseFecha } from '../utils/datetime'
 
 const route = useRoute()
 const router = useRouter()
@@ -345,6 +426,64 @@ const filters = reactive({
   order_by: 'timestamp',
   order_dir: 'desc',
 })
+
+const editModal = reactive({
+  open: false,
+  saving: false,
+  error: '',
+  row: null,
+  datetimeLocal: '',
+})
+
+function toDatetimeLocalLima(valor) {
+  const fecha = parseFecha(valor)
+  if (!fecha) return ''
+  const partes = {}
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+    .formatToParts(fecha)
+    .forEach((p) => {
+      if (p.type !== 'literal') partes[p.type] = p.value
+    })
+  const hora = partes.hour === '24' ? '00' : partes.hour
+  return `${partes.year}-${partes.month}-${partes.day}T${hora}:${partes.minute}:${partes.second}`
+}
+
+function abrirEditarHora(row) {
+  editModal.row = row
+  editModal.datetimeLocal = toDatetimeLocalLima(row.timestamp)
+  editModal.error = ''
+  editModal.open = true
+}
+
+async function guardarHora() {
+  if (!editModal.row || !editModal.datetimeLocal) return
+  editModal.saving = true
+  editModal.error = ''
+  try {
+    const base = editModal.datetimeLocal.length === 16
+      ? `${editModal.datetimeLocal}:00`
+      : editModal.datetimeLocal
+    await api.updateMarcacion(editModal.row.id, {
+      timestamp: `${base}-05:00`,
+      limpiar_sospecha: true,
+    })
+    editModal.open = false
+    await fetchMarcaciones()
+  } catch (err) {
+    editModal.error = err.response?.data?.detail || err.message || 'Error al actualizar la hora.'
+  } finally {
+    editModal.saving = false
+  }
+}
 
 async function exportar(formato) {
   try {
@@ -488,4 +627,3 @@ onMounted(() => {
   fetchMarcaciones()
 })
 </script>
-

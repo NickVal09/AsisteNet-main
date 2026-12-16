@@ -195,6 +195,10 @@ export const api = {
   getMarcaciones(params, config = {}) {
     return apiClient.get('/marcaciones', { params, ...config })
   },
+
+  updateMarcacion(id, data, config = {}) {
+    return apiClient.patch(`/marcaciones/${id}`, data, config)
+  },
   getMarcacionById(id) {
     return apiClient.get(`/marcaciones/${id}`)
   },

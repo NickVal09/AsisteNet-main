@@ -33,6 +33,10 @@ class MarcacionRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+class MarcacionUpdate(BaseModel):
+    timestamp: datetime
+    limpiar_sospecha: bool = True
+
 
 class MarcacionFilterParams(BaseModel):
     fecha_inicio: Optional[datetime] = None

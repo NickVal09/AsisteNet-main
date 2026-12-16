@@ -6,7 +6,7 @@ import math
 
 from app.core.database import get_db
 from app.services.marcacion_service import MarcacionService
-from app.schemas.marcacion import MarcacionRead, PaginatedMarcaciones, MarcacionFilterParams
+from app.schemas.marcacion import MarcacionRead, MarcacionUpdate, PaginatedMarcaciones, MarcacionFilterParams
 from app.models.marcacion import Marcacion
 
 router = APIRouter()
@@ -66,6 +66,14 @@ def list_marcaciones(
         }
     )
 
+@router.patch("/{id}", response_model=MarcacionRead)
+def update_marcacion(
+    id: int,
+    payload: MarcacionUpdate,
+    db: Session = Depends(get_db),
+):
+    """Modifica la fecha y hora de una marcación puntual."""
+    return MarcacionService.update_marcacion(db, id, payload)
 
 @router.get("/{id}", response_model=MarcacionRead)
 def get_marcacion(id: int, db: Session = Depends(get_db)):
