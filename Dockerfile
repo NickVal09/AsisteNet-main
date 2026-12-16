@@ -29,7 +29,7 @@ WORKDIR /app/backend
 # "Container Port = 5173" o publique el puerto en Advanced -> Ports.
 EXPOSE 5173
 
-# Sin HEALTHCHECK a proposito: el servicio puede arrancar aunque MySQL no este
+# Sin HEALTHCHECK a proposito: el servicio puede arrancar aunque MySQL no estee
 # disponible y un healthcheck fallido haria que Docker/Swarm lo reinicie en
 # bucle. La comprobacion esta en /health (manual) y /health/db.
 
