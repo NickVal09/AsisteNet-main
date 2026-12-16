@@ -28,6 +28,7 @@ from app.core.timezone import (
     es_fecha_futura,
     limite_futuro,
     motivo_fecha_futura,
+    normalizar_local,
 )
 from app.models.dispositivo import Dispositivo
 from app.models.ejecucion import EjecucionSincronizacion
@@ -243,7 +244,12 @@ class SyncService:
 
                 SyncService._fase(db, ejecucion, "Conectando con el K20 y descargando marcaciones...")
                 bio = BiometricoService()
-                registros = bio.leer_marcaciones()
+                registros, hora_dispositivo = bio.leer_marcaciones_y_hora()
+                # Si el reloj del K20 está desfasado por horas completas
+                # (p. ej. 4 h detrás), las marcas nuevas se guardan con la
+                # hora corregida. El hash de deduplicación sigue usando la
+                # marca cruda del equipo para no duplicar registros previos.
+                ajuste_horas = SyncService._ajuste_reloj(hora_dispositivo)
                 conectado = True
                 total_leidos = len(registros)
 
@@ -269,19 +275,23 @@ class SyncService:
 
                 for registro in registros:
                     try:
-                        ts: datetime = registro["timestamp"]
+                        ts_cruda: datetime = registro["timestamp"]
                         user_id: str = registro["user_id"]
                         status_val: int = registro["status"]
                         punch_val: int = registro["punch"]
 
+                        # El hash se calcula con la marca cruda del reloj para
+                        # que las sincronizaciones sigan siendo idempotentes
+                        # aunque se haya corregido la hora mostrada.
                         hash_dedup = ImportService.calculate_dedup_hash(
                             dispositivo.id,
                             user_id,
-                            ts.strftime("%Y-%m-%d %H:%M:%S"),
+                            ts_cruda.strftime("%Y-%m-%d %H:%M:%S"),
                             status_val,
                             punch_val,
                         )
 
+                        ts = ts_cruda + ajuste_horas
                         sospechosa = es_fecha_futura(ts, referencia)
                         if sospechosa:
                             sospechosas += 1
@@ -353,11 +363,17 @@ class SyncService:
                 ejecucion.ultima_marcacion = ultima_valida
                 ejecucion.finalizado_el = ahora
                 ejecucion.duracion_segundos = round(time.time() - inicio, 2)
+                ajuste_texto = ""
+                if ajuste_horas:
+                    ajuste_texto = (
+                        f" Ajuste de reloj aplicado: "
+                        f"{int(ajuste_horas.total_seconds() // 3600):+d} h."
+                    )
                 ejecucion.mensaje_detalle = (
                     f"Sincronización {modo} completada en {ejecucion.duracion_segundos}s. "
                     f"Leídas: {total_leidos}, Nuevas: {nuevos}, "
                     f"Duplicadas: {duplicados}, Sospechosas omitidas: {sospechosas}, "
-                    f"Errores: {errores}."
+                    f"Errores: {errores}.{ajuste_texto}"
                 )
                 db.commit()
 
@@ -400,6 +416,39 @@ class SyncService:
                     SyncService._lock_proceso.release()
                 except RuntimeError:
                     pass
+
+    @staticmethod
+    def _ajuste_reloj(hora_dispositivo: Optional[datetime]) -> timedelta:
+        """Calcula el desplazamiento a aplicar a marcas nuevas según el reloj K20.
+
+        Solo ajusta si la diferencia con la hora local de Perú es de horas
+        completas (con hasta 5 minutos de holgura por segundos/deriva). Si el
+        reloj está en hora o tiene un desfase irregular (p. ej. 2 h 30 min), no
+        adivina y devuelve 0.
+        """
+        if not settings.ZK_AJUSTE_HORAS_AUTO or not isinstance(hora_dispositivo, datetime):
+            return timedelta(0)
+
+        reloj = hora_dispositivo
+        if reloj.tzinfo is not None:
+            reloj = normalizar_local(reloj)
+
+        delta = ahora_local() - reloj
+        horas = int(round(delta.total_seconds() / 3600))
+        if horas == 0 or abs(horas) > 12:
+            return timedelta(0)
+        residuo = abs(delta.total_seconds() - horas * 3600)
+        if residuo > 300:
+            logger.warning(
+                "[sync] Reloj K20 con desfase no exacto (%.1f min); no se ajusta automáticamente.",
+                delta.total_seconds() / 60,
+            )
+            return timedelta(0)
+        logger.info(
+            "[sync] Desfase de reloj del K20 detectado: %+d h. Se ajustarán las marcas nuevas.",
+            horas,
+        )
+        return timedelta(hours=horas)
 
     @staticmethod
     def _marcar_futuras_existentes(db, referencia: datetime) -> set:

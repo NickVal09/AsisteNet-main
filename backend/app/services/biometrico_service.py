@@ -13,7 +13,7 @@ en MySQL. Se usan timeouts y reintentos limitados para no interferir.
 import logging
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 
@@ -151,18 +151,30 @@ class BiometricoService:
     # ------------------------------------------------------------------
     # Lectura completa de marcaciones
     # ------------------------------------------------------------------
-    def leer_marcaciones(self) -> List[Dict[str, Any]]:
+    def leer_marcaciones_y_hora(self) -> Tuple[List[Dict[str, Any]], Optional[datetime]]:
         """
-        Descarga completa de marcaciones (get_attendance). Devuelve una lista
-        de diccionarios con los campos originales:
-        uid, user_id, timestamp, status, punch.
+        Descarga completa de marcaciones (get_attendance) y, si el equipo lo
+        permite, la hora actual del reloj (get_time) usando la misma conexión.
+        Devuelve ``(registros, hora_dispositivo)``.
         """
         inicio = time.time()
-        registros = self._con_reintentos(lambda conn: conn.get_attendance(), "Lectura de marcaciones")
+
+        def _operacion(conn):
+            try:
+                hora_dispositivo = conn.get_time()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[K20] No se pudo leer la hora del dispositivo: %s", exc)
+                hora_dispositivo = None
+            return conn.get_attendance(), hora_dispositivo
+
+        registros, hora_dispositivo = self._con_reintentos(
+            _operacion, "Lectura de marcaciones"
+        )
         logger.info(
-            "[K20] %s marcaciones leídas en %.1fs",
+            "[K20] %s marcaciones leídas en %.1fs (hora equipo: %s)",
             len(registros),
             time.time() - inicio,
+            hora_dispositivo,
         )
 
         resultado: List[Dict[str, Any]] = []
@@ -179,7 +191,16 @@ class BiometricoService:
                     "punch": int(getattr(r, "punch", 0) or 0),
                 }
             )
-        return resultado
+        return resultado, hora_dispositivo
+
+    def leer_marcaciones(self) -> List[Dict[str, Any]]:
+        """
+        Descarga completa de marcaciones (get_attendance). Devuelve una lista
+        de diccionarios con los campos originales:
+        uid, user_id, timestamp, status, punch.
+        """
+        registros, _ = self.leer_marcaciones_y_hora()
+        return registros
 
 
 def _seguro(fn) -> Any:
