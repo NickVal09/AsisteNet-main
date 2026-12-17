@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import case, func, text
+from sqlalchemy import and_, case, func, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
@@ -27,7 +27,6 @@ from app.core.timezone import (
     ahora_local,
     es_fecha_futura,
     limite_futuro,
-    motivo_fecha_futura,
     normalizar_local,
 )
 from app.models.dispositivo import Dispositivo
@@ -244,12 +243,12 @@ class SyncService:
 
                 SyncService._fase(db, ejecucion, "Conectando con el K20 y descargando marcaciones...")
                 bio = BiometricoService()
-                registros, hora_dispositivo = bio.leer_marcaciones_y_hora()
-                # Si el reloj del K20 está desfasado por horas completas
-                # (p. ej. 4 h detrás), las marcas nuevas se guardan con la
-                # hora corregida. El hash de deduplicación sigue usando la
-                # marca cruda del equipo para no duplicar registros previos.
-                ajuste_horas = SyncService._ajuste_reloj(hora_dispositivo)
+                registros, hora_dispositivo, hora_servidor = bio.leer_marcaciones_y_hora()
+                # Si el reloj del K20 está desfasado respecto a la hora local
+                # de Perú, las marcas nuevas se guardan con la hora corregida.
+                # El hash de deduplicación sigue usando la marca cruda del
+                # equipo para no duplicar registros previos.
+                ajuste_horas = SyncService._ajuste_reloj(hora_dispositivo, hora_servidor)
                 conectado = True
                 total_leidos = len(registros)
 
@@ -267,11 +266,12 @@ class SyncService:
                 # Instante de referencia en hora de Perú: cualquier marca
                 # posterior se considera fecha futura (aunque sea del mismo año).
                 referencia = ahora_local()
-                # Si quedaron fechas futuras sin bandera de una versión previa,
-                # se marcan para excluirlas de reportes y estadísticas.
-                usuarios_afectados = SyncService._marcar_futuras_existentes(db, referencia)
+                # La sincronización SOLO inserta marcas nuevas: nunca modifica
+                # ni reescribe marcaciones ya guardadas (ni su hora ni sus
+                # banderas). Cualquier ajuste manual hecha por el usuario se
+                # conserva intacto entre sincronizaciones.
                 lote: List[Marcacion] = []
-                usuarios_nuevos = set(usuarios_afectados)
+                usuarios_nuevos = set()
 
                 for registro in registros:
                     try:
@@ -367,7 +367,7 @@ class SyncService:
                 if ajuste_horas:
                     ajuste_texto = (
                         f" Ajuste de reloj aplicado: "
-                        f"{int(ajuste_horas.total_seconds() // 3600):+d} h."
+                        f"{SyncService._formatear_ajuste(ajuste_horas)}."
                     )
                 ejecucion.mensaje_detalle = (
                     f"Sincronización {modo} completada en {ejecucion.duracion_segundos}s. "
@@ -418,81 +418,71 @@ class SyncService:
                     pass
 
     @staticmethod
-    def _ajuste_reloj(hora_dispositivo: Optional[datetime]) -> timedelta:
-        """Calcula el desplazamiento a aplicar a marcas nuevas según el reloj K20.
+    def _ajuste_reloj(
+        hora_dispositivo: Optional[datetime],
+        hora_servidor: Optional[datetime] = None,
+    ) -> timedelta:
+        """Calcula el desplazamiento a aplicar a las marcas NUEVAS según el reloj K20.
 
-        Solo ajusta si la diferencia con la hora local de Perú es de horas
-        completas (con hasta 5 minutos de holgura por segundos/deriva). Si el
-        reloj está en hora o tiene un desfase irregular (p. ej. 2 h 30 min), no
-        adivina y devuelve 0.
+        - Si el reloj del K20 coincide con la hora local de Perú (diferencia
+          menor a 1 minuto), no desplaza nada.
+        - Si está desfasado 1 minuto o más (por ejemplo 4 h por zona horaria
+          mal configurada o 3 h 50 min de deriva), devuelve el desfase exacto
+          redondeado al segundo. Así una marca hecha a las 09:26 con el reloj
+          del K20 en 05:36 se guarda como 09:26, conservando sus segundos.
+        - Si el desfase supera 12 horas no adivina y devuelve 0 (reloj con
+          fecha/hora claramente inválida).
+        - Solo se aplica al momento de insertar marcas nuevas. Las marcaciones
+          ya guardadas nunca se tocan.
         """
         if not settings.ZK_AJUSTE_HORAS_AUTO or not isinstance(hora_dispositivo, datetime):
             return timedelta(0)
 
-        reloj = hora_dispositivo
-        if reloj.tzinfo is not None:
-            reloj = normalizar_local(reloj)
+        reloj = normalizar_local(hora_dispositivo)
+        if isinstance(hora_servidor, datetime):
+            ahora = normalizar_local(hora_servidor)
+        else:
+            ahora = ahora_local()
 
-        delta = ahora_local() - reloj
-        horas = int(round(delta.total_seconds() / 3600))
-        if horas == 0 or abs(horas) > 12:
+        delta_segundos = (ahora - reloj).total_seconds()
+        if abs(delta_segundos) < 60:
             return timedelta(0)
-        residuo = abs(delta.total_seconds() - horas * 3600)
-        if residuo > 300:
-            logger.warning(
-                "[sync] Reloj K20 con desfase no exacto (%.1f min); no se ajusta automáticamente.",
-                delta.total_seconds() / 60,
-            )
+
+        segundos = int(round(delta_segundos))
+        if segundos == 0 or abs(segundos) > 12 * 3600:
+            if abs(segundos) > 12 * 3600:
+                logger.warning(
+                    "[sync] Reloj K20 con desfase de %.1f h; no se ajusta automáticamente.",
+                    delta_segundos / 3600,
+                )
             return timedelta(0)
+
         logger.info(
-            "[sync] Desfase de reloj del K20 detectado: %+d h. Se ajustarán las marcas nuevas.",
-            horas,
+            "[sync] Desfase de reloj del K20 detectado: %+.1f min (%.0f s). "
+            "Se ajustarán solo las marcas nuevas.",
+            delta_segundos / 60,
+            delta_segundos,
         )
-        return timedelta(hours=horas)
+        return timedelta(seconds=segundos)
 
     @staticmethod
-    def _marcar_futuras_existentes(db, referencia: datetime) -> set:
-        """
-        Marca como sospechosas las marcaciones ya guardadas con fecha posterior
-        a `referencia` que aún no tenían la bandera (datos heredados).
-        Devuelve los user_id afectados para recalcular su primer/último registro.
-        """
-        limite = limite_futuro(referencia)
-        filas = (
-            db.query(Marcacion.id, Marcacion.timestamp, Marcacion.user_id)
-            .filter(
-                Marcacion.timestamp > limite,
-                Marcacion.fecha_sospechosa == False,  # noqa: E712
-            )
-            .all()
-        )
-        # También se recalculan los trabajadores que ya tenían fechas
-        # sospechosas marcadas (p. ej. por una importación CSV anterior), para
-        # corregir su primer/último registro si quedó contaminado.
-        usuarios = {
-            u for (u,) in db.query(Marcacion.user_id)
-            .filter(Marcacion.timestamp > limite)
-            .distinct()
-            .all()
-        }
-        if not filas:
-            return usuarios
-
-        for id_, ts, user_id in filas:
-            db.query(Marcacion).filter(Marcacion.id == id_).update(
-                {
-                    Marcacion.fecha_sospechosa: True,
-                    Marcacion.motivo_sospecha: motivo_fecha_futura(ts, referencia)
-                    or "fecha_futura",
-                },
-                synchronize_session=False,
-            )
-        db.commit()
-        logger.warning(
-            "[sync] %s marcaciones con fecha futura heredadas fueron marcadas como sospechosas.",
-            len(filas),
-        )
-        return usuarios
+    def _formatear_ajuste(delta: timedelta) -> str:
+        """Texto legible del ajuste (p. ej. '+4 h', '-10 min' o '+3 h 50 min')."""
+        total_segundos = int(round(delta.total_seconds()))
+        signo = "+" if total_segundos >= 0 else "-"
+        horas, resto = divmod(abs(total_segundos), 3600)
+        minutos, segundos = divmod(resto, 60)
+        if horas and minutos:
+            texto = f"{horas} h {minutos} min"
+        elif horas:
+            texto = f"{horas} h"
+        elif minutos:
+            texto = f"{minutos} min"
+        else:
+            texto = f"{segundos} s"
+        if horas and segundos:
+            texto += f" {segundos} s"
+        return f"{signo}{texto}"
 
     @staticmethod
     def _insertar_lote(db, lote: List[Marcacion]) -> tuple:
@@ -518,12 +508,16 @@ class SyncService:
     @staticmethod
     def _actualizar_trabajadores(db, usuarios: set) -> None:
         """Recalcula estadísticas desde MySQL para los usuarios con registros nuevos."""
-        min_valido = func.min(
-            case((Marcacion.fecha_sospechosa.is_(False), Marcacion.timestamp), else_=None)
+        # Solo cuentan fechas legítimas: no sospechosas y no posteriores al
+        # momento actual de Perú (así una fecha futura heredada nunca contamina
+        # el primer/último registro del trabajador).
+        limite = limite_futuro()
+        valido = and_(
+            Marcacion.fecha_sospechosa.is_(False),
+            Marcacion.timestamp <= limite,
         )
-        max_valido = func.max(
-            case((Marcacion.fecha_sospechosa.is_(False), Marcacion.timestamp), else_=None)
-        )
+        min_valido = func.min(case((valido, Marcacion.timestamp), else_=None))
+        max_valido = func.max(case((valido, Marcacion.timestamp), else_=None))
         filas = (
             db.query(
                 Marcacion.user_id,

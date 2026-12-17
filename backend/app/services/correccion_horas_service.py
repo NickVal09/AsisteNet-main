@@ -16,7 +16,13 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.timezone import normalizar_local
+from app.core.timezone import (
+    es_fecha_futura,
+    limite_futuro,
+    motivo_fecha_futura,
+    normalizar_local,
+)
+from app.schemas.common import local_iso, utc_iso
 from app.models.correccion_horas import CorreccionHoras, CorreccionHorasDetalle
 from app.models.marcacion import Marcacion
 from app.models.trabajador import Trabajador
@@ -127,8 +133,8 @@ class CorreccionHorasService:
             "nombre": m.nombre_trabajador,
             "punch": m.punch,
             "status": m.status,
-            "timestamp_original": m.timestamp.isoformat(),
-            "timestamp_corregido": (m.timestamp + delta).isoformat(),
+            "timestamp_original": local_iso(m.timestamp),
+            "timestamp_corregido": local_iso(m.timestamp + delta),
         }
 
     @staticmethod
@@ -140,11 +146,13 @@ class CorreccionHorasService:
                 .scalar()
                 or 0
             )
+            limite = limite_futuro()
             primer = (
                 db.query(func.min(Marcacion.timestamp))
                 .filter(
                     Marcacion.user_id == user_id,
                     Marcacion.fecha_sospechosa.is_(False),
+                    Marcacion.timestamp <= limite,
                 )
                 .scalar()
             )
@@ -153,6 +161,7 @@ class CorreccionHorasService:
                 .filter(
                     Marcacion.user_id == user_id,
                     Marcacion.fecha_sospechosa.is_(False),
+                    Marcacion.timestamp <= limite,
                 )
                 .scalar()
             )
@@ -189,8 +198,8 @@ class CorreccionHorasService:
         duplicados = CorreccionHorasService._posibles_duplicados(db, pendientes, delta)
 
         return {
-            "fecha_desde": desde.isoformat(),
-            "fecha_hasta": hasta.isoformat() if hasta else None,
+            "fecha_desde": local_iso(desde),
+            "fecha_hasta": local_iso(hasta) if hasta else None,
             "horas": horas,
             "total_en_rango": len(filas),
             "total_a_corregir": len(pendientes),
@@ -265,11 +274,16 @@ class CorreccionHorasService:
                     {
                         "id": int(m.id),
                         "user_id": m.user_id,
-                        "timestamp_original": original.isoformat(),
-                        "timestamp_corregido": corregido.isoformat(),
+                        "timestamp_original": local_iso(original),
+                        "timestamp_corregido": local_iso(corregido),
                     }
                 )
             m.timestamp = corregido
+            # Si el desplazamiento deja la marca en el futuro, se excluye de
+            # reportes/estadísticas como cualquier otra fecha futura.
+            if es_fecha_futura(corregido):
+                m.fecha_sospechosa = True
+                m.motivo_sospecha = motivo_fecha_futura(corregido)
 
         CorreccionHorasService._recalcular_trabajadores(
             db, {m.user_id for m in pendientes}
@@ -284,8 +298,8 @@ class CorreccionHorasService:
             "ya_corregidas": ya_corregidas,
             "posibles_duplicados": duplicados,
             "horas": horas,
-            "fecha_desde": desde.isoformat(),
-            "fecha_hasta": hasta.isoformat() if hasta else None,
+            "fecha_desde": local_iso(desde),
+            "fecha_hasta": local_iso(hasta) if hasta else None,
             "estado": correccion.estado,
             "primer_cambio": ejemplos[0] if ejemplos else None,
             "ultimo_cambio": ejemplos[-1] if ejemplos else None,
@@ -313,6 +327,10 @@ class CorreccionHorasService:
             marcacion = db.get(Marcacion, int(detalle.marcacion_id))
             if marcacion and marcacion.timestamp == detalle.timestamp_corregido:
                 marcacion.timestamp = detalle.timestamp_original
+                # Las filas corregidas partían de marcas no sospechosas y no
+                # futuras; al revertir se restaura ese estado.
+                marcacion.fecha_sospechosa = False
+                marcacion.motivo_sospecha = None
                 restauradas += 1
             else:
                 # Si la marca cambió después de la corrección no se sobreescribe.
@@ -345,14 +363,14 @@ class CorreccionHorasService:
         return [
             {
                 "id": c.id,
-                "fecha_desde": c.fecha_desde.isoformat() if c.fecha_desde else None,
-                "fecha_hasta": c.fecha_hasta.isoformat() if c.fecha_hasta else None,
+                "fecha_desde": local_iso(c.fecha_desde) if c.fecha_desde else None,
+                "fecha_hasta": local_iso(c.fecha_hasta) if c.fecha_hasta else None,
                 "horas": c.horas,
                 "cantidad": c.cantidad,
                 "estado": c.estado,
                 "mensaje": c.mensaje,
-                "creado_el": c.creado_el.isoformat() if c.creado_el else None,
-                "revertido_el": c.revertido_el.isoformat() if c.revertido_el else None,
+                "creado_el": utc_iso(c.creado_el) if c.creado_el else None,
+                "revertido_el": utc_iso(c.revertido_el) if c.revertido_el else None,
             }
             for c in filas
         ]

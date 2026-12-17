@@ -50,9 +50,11 @@ class Settings(BaseSettings):
     ZK_REINTENTOS: int = 2
     SYNC_EJECUCION_COLGADA_MINUTOS: int = 30
     # Ajuste automático de reloj del K20: si la hora del dispositivo difiere de
-    # la hora local de Perú por horas completas (p. ej. 4 h), las marcas nuevas
-    # descargadas se guardan con la hora corregida. El hash de deduplicación se
-    # mantiene calculado con la marca cruda del reloj para no duplicar históricos.
+    # la hora local de Perú en 1 minuto o más (por ejemplo 4 h por zona horaria
+    # mal configurada, o minutos de deriva), las marcas NUEVAS descargadas se
+    # guardan con la hora corregida (redondeada al minuto). El hash de
+    # deduplicación se mantiene calculado con la marca cruda del reloj para no
+    # duplicar históricos, y las marcas ya guardadas nunca se modifican.
     ZK_AJUSTE_HORAS_AUTO: bool = True
 
     # Consulta de DNI (RENIEC) via AQPFACT

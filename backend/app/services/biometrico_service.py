@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
+from app.core.timezone import ahora_local
 
 logger = logging.getLogger(__name__)
 
@@ -151,30 +152,41 @@ class BiometricoService:
     # ------------------------------------------------------------------
     # Lectura completa de marcaciones
     # ------------------------------------------------------------------
-    def leer_marcaciones_y_hora(self) -> Tuple[List[Dict[str, Any]], Optional[datetime]]:
+    def leer_marcaciones_y_hora(
+        self,
+    ) -> Tuple[List[Dict[str, Any]], Optional[datetime], Optional[datetime]]:
         """
         Descarga completa de marcaciones (get_attendance) y, si el equipo lo
         permite, la hora actual del reloj (get_time) usando la misma conexión.
-        Devuelve ``(registros, hora_dispositivo)``.
+
+        La hora del dispositivo se consulta **después** de descargar las
+        marcaciones y se acompaña de la hora del servidor tomada en ese mismo
+        instante (hora de Perú). Así el cálculo del desfase de reloj no incluye
+        el tiempo que tardó la descarga.
+
+        Devuelve ``(registros, hora_dispositivo, hora_servidor)``.
         """
         inicio = time.time()
 
         def _operacion(conn):
+            registros_dispositivo = conn.get_attendance()
             try:
                 hora_dispositivo = conn.get_time()
             except Exception as exc:  # noqa: BLE001
                 logger.warning("[K20] No se pudo leer la hora del dispositivo: %s", exc)
                 hora_dispositivo = None
-            return conn.get_attendance(), hora_dispositivo
+            hora_servidor = ahora_local()
+            return registros_dispositivo, hora_dispositivo, hora_servidor
 
-        registros, hora_dispositivo = self._con_reintentos(
+        registros, hora_dispositivo, hora_servidor = self._con_reintentos(
             _operacion, "Lectura de marcaciones"
         )
         logger.info(
-            "[K20] %s marcaciones leídas en %.1fs (hora equipo: %s)",
+            "[K20] %s marcaciones leídas en %.1fs (hora equipo: %s, hora servidor: %s)",
             len(registros),
             time.time() - inicio,
             hora_dispositivo,
+            hora_servidor,
         )
 
         resultado: List[Dict[str, Any]] = []
@@ -191,7 +203,7 @@ class BiometricoService:
                     "punch": int(getattr(r, "punch", 0) or 0),
                 }
             )
-        return resultado, hora_dispositivo
+        return resultado, hora_dispositivo, hora_servidor
 
     def leer_marcaciones(self) -> List[Dict[str, Any]]:
         """
@@ -199,7 +211,7 @@ class BiometricoService:
         de diccionarios con los campos originales:
         uid, user_id, timestamp, status, punch.
         """
-        registros, _ = self.leer_marcaciones_y_hora()
+        registros, _, _ = self.leer_marcaciones_y_hora()
         return registros
 
 

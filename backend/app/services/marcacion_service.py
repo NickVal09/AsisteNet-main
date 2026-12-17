@@ -1,17 +1,18 @@
 from datetime import datetime
 from typing import Dict, Any, Optional, List, Tuple
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import desc, asc, or_, case, cast, Integer
-
-# En las importaciones de app/services/marcacion_service.py:
-from fastapi import HTTPException, status
 from sqlalchemy import desc, asc, or_, case, cast, Integer, func
-from app.core.timezone import normalizar_local, es_fecha_futura, motivo_fecha_futura
+
+from fastapi import HTTPException, status
+from app.core.timezone import (
+    normalizar_local,
+    es_fecha_futura,
+    limite_futuro,
+    motivo_fecha_futura,
+)
 from app.schemas.marcacion import MarcacionFilterParams, MarcacionUpdate
-from app.core.timezone import normalizar_local
 from app.models.marcacion import Marcacion
 from app.models.trabajador import Trabajador
-from app.schemas.marcacion import MarcacionFilterParams
 
 
 class MarcacionService:
@@ -73,26 +74,38 @@ class MarcacionService:
 
         nuevo_ts = normalizar_local(payload.timestamp)
         marcacion.timestamp = nuevo_ts
+        # El hash_deduplicacion NO se modifica a propósito: sigue siendo la
+        # huella de la marca cruda del reloj. Así las sincronizaciones
+        # posteriores reconocen el registro como ya descargado y nunca lo
+        # duplican ni pisan la hora editada manualmente.
 
-        if payload.limpiar_sospecha:
-            if es_fecha_futura(nuevo_ts):
-                marcacion.fecha_sospechosa = True
-                marcacion.motivo_sospecha = motivo_fecha_futura(nuevo_ts)
-            else:
-                marcacion.fecha_sospechosa = False
-                marcacion.motivo_sospecha = None
+        # Una fecha futura siempre queda marcada como sospechosa, aunque el
+        # cliente pida no limpiar la sospecha. Solo se limpia la bandera previa
+        # cuando el nuevo timestamp ya no es futuro y el cliente lo solicita.
+        if es_fecha_futura(nuevo_ts):
+            marcacion.fecha_sospechosa = True
+            marcacion.motivo_sospecha = motivo_fecha_futura(nuevo_ts)
+        elif payload.limpiar_sospecha:
+            marcacion.fecha_sospechosa = False
+            marcacion.motivo_sospecha = None
 
         db.flush()
 
-        # Recalcular primer y último registro válido del trabajador
+        # Recalcular primer y último registro válido del trabajador (excluye
+        # sospechosas y fechas futuras heredadas).
         trabajador = db.query(Trabajador).filter(Trabajador.user_id == marcacion.user_id).first()
         if trabajador:
+            limite = limite_futuro()
             stats = (
                 db.query(
-                    func.min(case((Marcacion.fecha_sospechosa.is_(False), Marcacion.timestamp), else_=None)),
-                    func.max(case((Marcacion.fecha_sospechosa.is_(False), Marcacion.timestamp), else_=None)),
+                    func.min(Marcacion.timestamp),
+                    func.max(Marcacion.timestamp),
                 )
-                .filter(Marcacion.user_id == marcacion.user_id)
+                .filter(
+                    Marcacion.user_id == marcacion.user_id,
+                    Marcacion.fecha_sospechosa.is_(False),
+                    Marcacion.timestamp <= limite,
+                )
                 .first()
             )
             if stats:
